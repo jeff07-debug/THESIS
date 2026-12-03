@@ -1,0 +1,135 @@
+
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <Servo.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+Servo gateServo;
+
+// Main entrance and exit sensors (keep the original pin assignments).
+const uint8_t trigPin1 = 6;
+const uint8_t echoPin1 = 7;
+const uint8_t trigPin2 = 8;
+const uint8_t echoPin2 = 9;
+const uint8_t servoPin = 2;
+
+// The three added sensors monitor parking spaces 1, 2, and 3.
+const uint8_t spaceTrigPins[3] = {3, 5, 11};
+const uint8_t spaceEchoPins[3] = {4, 10, 12};
+const uint8_t redLedPins[3] = {13, A1, A3};
+const uint8_t greenLedPins[3] = {A0, A2, 0};
+
+const int distanceThresholdCm = 10;
+const int totalSlots = 3;
+const int gateClosed = 100;
+const int gateOpen = 0;
+int slotsAvailable = totalSlots;
+bool entryArmed = true;
+bool exitArmed = true;
+
+long getDistanceCm(uint8_t trigPin, uint8_t echoPin) {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  unsigned long duration = pulseIn(echoPin, HIGH, 30000UL);
+  if (duration == 0) return -1; // no echo: no close object detected
+  return (long)(duration * 0.0343 / 2.0);
+}
+
+void moveGate(int from, int to) {
+  int step = (from < to) ? 1 : -1;
+  for (int angle = from; angle != to; angle += step) {
+    gateServo.write(angle);
+    delay(5);
+  }
+  gateServo.write(to);
+}
+
+void showSlots() {
+  lcd.setCursor(0, 0);
+  lcd.print("   WELCOME!    ");
+  lcd.setCursor(0, 1);
+  lcd.print("Slots left: ");
+  lcd.print(slotsAvailable);
+  lcd.print("   ");
+}
+
+void updateSpaceIndicators() {
+  for (uint8_t i = 0; i < 3; i++) {
+    long distance = getDistanceCm(spaceTrigPins[i], spaceEchoPins[i]);
+    bool occupied = (distance >= 0 && distance < distanceThresholdCm);
+    digitalWrite(redLedPins[i], occupied ? HIGH : LOW);
+    digitalWrite(greenLedPins[i], occupied ? LOW : HIGH);
+  }
+}
+
+void setup() {
+  lcd.init();
+  lcd.backlight();
+  pinMode(trigPin1, OUTPUT);
+  pinMode(echoPin1, INPUT);
+  pinMode(trigPin2, OUTPUT);
+  pinMode(echoPin2, INPUT);
+  digitalWrite(trigPin1, LOW);
+  digitalWrite(trigPin2, LOW);
+
+  for (uint8_t i = 0; i < 3; i++) {
+    pinMode(spaceTrigPins[i], OUTPUT);
+    pinMode(spaceEchoPins[i], INPUT);
+    digitalWrite(spaceTrigPins[i], LOW);
+    pinMode(redLedPins[i], OUTPUT);
+    pinMode(greenLedPins[i], OUTPUT);
+    digitalWrite(redLedPins[i], LOW);
+    digitalWrite(greenLedPins[i], HIGH); // vacant until a nearby object is detected
+  }
+
+  gateServo.attach(servoPin);
+  gateServo.write(gateClosed);
+  lcd.setCursor(0, 0);
+  lcd.print("    ARDUINO    ");
+  lcd.setCursor(0, 1);
+  lcd.print(" PARKING SYSTEM");
+  delay(2000);
+  lcd.clear();
+  showSlots();
+}
+
+void loop() {
+  long entryDistance = getDistanceCm(trigPin1, echoPin1);
+  long exitDistance = getDistanceCm(trigPin2, echoPin2);
+
+  // Each parking-space sensor controls only its matching red/green LED pair.
+  updateSpaceIndicators();
+
+  if (exitDistance >= distanceThresholdCm) exitArmed = true;
+  if (entryDistance >= distanceThresholdCm) entryArmed = true;
+
+  // Exiting vehicles are allowed even when all spaces are occupied.
+  if (exitArmed && exitDistance >= 0 && exitDistance < distanceThresholdCm) {
+    exitArmed = false;
+    slotsAvailable = min(slotsAvailable + 1, totalSlots);
+    moveGate(gateClosed, gateOpen);
+    delay(3000);
+    moveGate(gateOpen, gateClosed);
+    showSlots();
+  } else if (entryArmed && entryDistance >= 0 && entryDistance < distanceThresholdCm) {
+    entryArmed = false;
+    if (slotsAvailable > 0) {
+      slotsAvailable--;
+      moveGate(gateClosed, gateOpen);
+      delay(3000);
+      moveGate(gateOpen, gateClosed);
+      showSlots();
+    } else {
+      lcd.setCursor(0, 0);
+      lcd.print("    SORRY 🙁    ");
+      lcd.setCursor(0, 1);
+      lcd.print("  Parking Full  ");
+      delay(2000);
+      showSlots();
+    }
+  }
+  delay(100);
+}
